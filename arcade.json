@@ -1,0 +1,11 @@
+{
+  "by": "Kristin",
+  "games": [
+    {
+      "title": "Sneaky Cat",
+      "folder": "sneaky-cat",
+      "about": "Lead a crew of sneaky cats up a tall house, make mischief, and don't get caught.",
+      "cover": "sneaky-cat/cover.png"
+    }
+  ]
+}
