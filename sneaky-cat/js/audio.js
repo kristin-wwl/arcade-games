@@ -62,6 +62,14 @@ export const sfx = {
   win()   { [523, 659, 784, 659, 784, 1046].forEach((f, i) => tone(f, 0.2, 'triangle', 0.12, null, i * 0.15)); },
   boing() { tone(220, 0.22, 'sine', 0.14, 660); tone(330, 0.18, 'triangle', 0.06, 880, 0.03); },
   key(i)  { const sc = [523, 587, 659, 698, 784, 880, 988, 1047]; tone(sc[i % 8], 0.35, 'triangle', 0.16); },
+  cuckoo(){ tone(784, 0.22, 'triangle', 0.16); tone(622, 0.34, 'triangle', 0.16, null, 0.24); },
+  tick()  { tone(1400, 0.03, 'square', 0.03); tone(1050, 0.03, 'square', 0.03, null, 0.18); },
+  record(){ [523, 659, 784, 659, 523, 659, 784, 1046, 988, 784, 880, 1046].forEach((f, i) => tone(f, 0.2, 'sawtooth', 0.045, null, i * 0.13)); },
+  baa()   { [0, 0.07, 0.14, 0.21, 0.28].forEach((a, i) => tone(430 - i * 8, 0.09, 'sawtooth', 0.045, 400 - i * 8, a)); },
+  rumble() { noise(1.8, 0.16, 220); },
+  wave()  { noise(1.2, 0.3, 900); noise(1.6, 0.16, 2600, 0.5); },
+  honk()  { tone(330, 0.16, 'square', 0.09, 290); tone(350, 0.24, 'square', 0.09, 270, 0.2); },
+  bell()  { [0, .22, .44, .66].forEach((a, i) => tone(i % 2 ? 1318 : 1568, 0.3, 'triangle', 0.14, null, a)); },
   treat() { tone(988, 0.06, 'square', 0.05); tone(1319, 0.1, 'square', 0.05, null, 0.06); },
 };
 
