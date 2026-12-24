@@ -1,4 +1,5 @@
-// map.js: the neighborhood. You stand in the middle, see every house at once, and walk a path to each one.
+// map.js: the neighborhood. You stand in the middle and see every house at once.
+// The stick goes around the circle from path to path, and the main button trots down the lit-up one.
 // Also the fun spots: pet shop, goldfish pond (mini game), singing stage, catnip patch, box castle.
 // game.js owns the buttons and the loop; it calls openMap, stepMap, drawMap, mapPress and mapPoint.
 import { held, clearHeld, labelFor, colorFor, currentDevice } from './controls.js';
@@ -40,11 +41,9 @@ const SPOTS = [
 ];
 PLOTS.forEach(p => { p.i = HOUSES.findIndex(h => h.id === p.id); p.name = p.id === 'tower' ? 'Apartment Tower' : HOUSES[p.i].name; p.house = true; });
 const PLACES = [...PLOTS, ...SPOTS];
-// solid things: [left, top, right, bottom]
-const WALLS = [
-  ...PLOTS.map(h => h.id === 'tower' ? [724, 60, 876, 332] : [h.x - 112, h.y - 220, h.x + 112, h.y]),
-  [1300, 520, 1556, 722], [350, 490, 554, 626], [1052, 500, 1244, 626], [1040, 740, 1262, 826],
-];
+// clockwise from the top: the order the stick goes around, and where on the middle circle each path starts (degrees, 0 = right, 90 = down)
+const RING = [['tower', -90], ['beach', -50], ['fancy', -25], ['stage', 22], ['cave', 39], ['boxes', 58], ['nip', 90], ['pond', 122], ['family', 141], ['shop', 158], ['grandma', 205], ['farm', 230]]
+  .map(([id, deg]) => { const p = PLACES.find(q => q.id === id); p.ang = deg * Math.PI / 180; p.mouth = [MID[0] + Math.cos(p.ang) * PLAZA[0], MID[1] + Math.sin(p.ang) * PLAZA[1]]; return p; });
 
 // a house whose padlock is popping off right now still counts as locked until it pops
 const stateOf = p => U && U.i === p.i && U.t < 2 ? 'locked' : houseState(p.i) === 'locked' && peek[p.i] ? 'open' : houseState(p.i);
@@ -52,15 +51,16 @@ const stateOf = p => U && U.i === p.i && U.t < 2 ? 'locked' : houseState(p.i) ==
 /* ---------- player state ---------- */
 let CREW = ['leader', 'follower'];
 const lead = { x: MID[0], y: MID[1] + 16, dir: 1, ph: 0, moving: false };
-let trail = [], crewPos = [], rolling = false, mode = 'walk', now = 0, near = null, route = [], nipT = 0, sel = 0, hello = 0, puffs = [], ripples = [], U = null, peek = {}, knocks = 0, push = 0, pushed = false;
+let trail = [], crewPos = [], rolling = false, mode = 'walk', now = 0, near = null, pick = RING[0], on = null, dest = null, route = [], ang = 0, spin = 1, stick = null, stickT = 0, lastWay = null, nipT = 0, sel = 0, hello = 0, puffs = [], ripples = [], U = null, peek = {}, knocks = 0, push = 0;
 
 // at = which house to stand next to (-1 = the middle), unlock = house whose padlock pops off
 export function openMap(h, at = -1, unlock = -1) {
-  host = h; CREW = [...save.crew]; const p = PLOTS.find(q => q.i === at);
-  [lead.x, lead.y] = p ? p.at : [MID[0], MID[1] + 16]; lead.dir = lead.x > 1000 ? -1 : 1; lead.moving = false;
+  host = h; CREW = [...save.crew]; const p = PLOTS.find(q => q.i === at) || null;
+  pick = p || PLOTS.find(q => houseState(q.i) === 'open') || PLOTS.find(q => q.id === 'tower'); on = dest = p; ang = pick.ang; stick = lastWay = null;
+  [lead.x, lead.y] = p ? p.at : pick.mouth; lead.dir = lead.x > 1000 ? -1 : 1; lead.moving = false;
   trail = Array.from({ length: 110 }, (_, i) => [lead.x - i * 2 * lead.dir, lead.y, lead.dir]);
   U = unlock >= 0 && unlock < HOUSES.length ? { i: unlock, t: 0 } : null;
-  crewPos = CREW.map(() => ({ x: 0, y: 0, dir: 1, moving: false })); mode = 'walk'; route = []; puffs = []; ripples = []; nipT = 0; rolling = false; hello = at < 0 ? 6 : 0; pushed = true; clearHeld(); follow(false); findNear();
+  crewPos = CREW.map(() => ({ x: 0, y: 0, dir: 1, moving: false })); mode = 'walk'; route = []; puffs = []; ripples = []; nipT = 0; rolling = false; hello = at < 0 ? 6 : 0; push = 0; clearHeld(); follow(false); findNear();
 }
 
 const GOODS = [
@@ -150,31 +150,58 @@ function drawBoxes(c) {
 }
 
 /* ---------- walking ---------- */
-const blocked = (x, y) => x < 40 || x > W - 40 || y < 300 || y > 838 || WALLS.some(([a, b, c, d]) => x > a - 16 && x < c + 16 && y > b && y < d + 8) || Math.hypot((x - 440) / 124, (y - 794) / 56) < 1;
-function walkTo(p) { const out = [MID, ...p.path], here = near && near !== p ? near : null; route = here ? [...here.path].reverse().concat(out) : [...(((lead.x - MID[0]) / 190) ** 2 + ((lead.y - MID[1]) / 105) ** 2 < 1 ? p.path : out)]; }
+// go = trot down the path to p. back = come back to the middle circle.
+function go(p) { pick = p; lastWay = null; if (on === p) { route = p.path.slice(legOf(p)); dest = p; } else { back(); dest = p; } }
+function back() { dest = null; if (on) route = [on.mouth, ...on.path.slice(1)].slice(0, legOf(on)).reverse(); }
+// how many corners of p's path are already behind the Leader
+function legOf(p) {
+  const pts = [p.mouth, ...p.path.slice(1)]; let best = 1, bd = 1e9;
+  for (let i = 1; i < pts.length; i++) { const [ax, ay] = pts[i - 1], dx = pts[i][0] - ax, dy = pts[i][1] - ay, t = Math.max(0, Math.min(1, ((lead.x - ax) * dx + (lead.y - ay) * dy) / (dx * dx + dy * dy))), d = Math.hypot(lead.x - ax - dx * t, lead.y - ay - dy * t); if (d <= bd) { bd = d; best = i; } }
+  return best;
+}
+// One push of the stick = the next path around the circle, on the side you pushed.
+// Pushing the same way again, or holding it, keeps going around the same direction, so every path comes up and nobody gets stuck at an edge.
+const WAY = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+function turn(a, fresh) {
+  const n = RING.length, i = RING.indexOf(pick);
+  if (fresh && a !== lastWay) { const [wx, wy] = WAY[a], toward = s => { const q = RING[(i + s + n) % n].mouth; return (q[0] - pick.mouth[0]) * wx + (q[1] - pick.mouth[1]) * wy; }, cw = toward(1), cc = toward(-1); if (Math.max(cw, cc) > 4) spin = cw >= cc ? 1 : -1; }
+  lastWay = a; pick = RING[(i + spin + n) % n]; knocks = 0; push = 0; rolling = false; sfx.move(); back();
+}
+const doorway = p => p && (p.house || p.id === 'cave' || p.id === 'shop');
+function stickPress(a) {
+  // a slanted push presses two ways at once: count it as one
+  if (stick && stick !== a && held(stick) && stickT < .12) return;
+  stick = a; stickT = 0; if (a === 'up' && doorway(near)) return;   // pushing up against a door goes in instead
+  turn(a, true);
+}
 function step(dt) {
-  let dx = (held('right') ? 1 : 0) - (held('left') ? 1 : 0), dy = (held('down') ? 1 : 0) - (held('up') ? 1 : 0);
-  if (dx || dy) route = [];
-  else if (route.length) { dx = route[0][0] - lead.x; dy = route[0][1] - lead.y; if (Math.hypot(dx, dy) < 8) { route.shift(); dx = dy = 0; } }
-  const d = Math.hypot(dx, dy); lead.moving = d > 0 || route.length > 0;
-  if (d) {
-    const v = (held('zoom') || nipT > 0 ? 400 : 245) * dt, vx = dx / d * v, vy = dy / d * v * .86, ox = lead.x, oy = lead.y;
-    if (!blocked(lead.x + vx, lead.y)) lead.x += vx; if (!blocked(lead.x, lead.y + vy)) lead.y += vy;
-    if (Math.abs(dx) > .15 * d) lead.dir = dx > 0 ? 1 : -1; const m = Math.hypot(lead.x - ox, lead.y - oy); lead.ph += m * .085;
-    if (m > v * .02) { trail.unshift([lead.x, lead.y, lead.dir]); if (trail.length > 1500) trail.pop(); } else if (route.length) route = [];
+  if (stick && !held(stick)) { stick = null; push = 0; }
+  if (stick) {
+    const b = stickT; stickT += dt;
+    if (stick === 'up' && doorway(near)) { push += dt; if (push > .3) { push = 0; stick = null; enter(); return; } }
+    else if (stickT > .45 && Math.floor((stickT - .45) / .26) !== Math.floor((b - .45) / .26)) turn(stick, false);
   }
-  follow(d > 0);
-  if (d) rolling = false; if (rolling && nipT > 0) crewPos.forEach((p, i) => Object.assign(p, { x: 716 + i * 56, y: 802 + (i % 2) * 14, moving: false }));
+  const fast = held('zoom') || nipT > 0, ox = lead.x, oy = lead.y; let left = (fast ? 620 : 390) * dt;
+  if (on) {   // on a path: follow it, out to the place or back to the circle
+    while (left > 0 && route.length) { const [x, y] = route[0], d = Math.hypot(x - lead.x, y - lead.y); if (d <= left) { lead.x = x; lead.y = y; left -= d; route.shift(); } else { lead.x += (x - lead.x) / d * left; lead.y += (y - lead.y) / d * left; left = 0; } }
+    if (!route.length && dest !== on) { ang = on.ang; on = null; }
+  } else {   // on the circle: scoot around to the picked path, then head down it if asked to
+    let d = (pick.ang - ang) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU;
+    const m = (fast ? 5.6 : 4.4) * dt; ang += Math.max(-m, Math.min(m, d)); lead.x = MID[0] + Math.cos(ang) * PLAZA[0]; lead.y = MID[1] + Math.sin(ang) * PLAZA[1];
+    if (Math.abs(d) <= m && dest) { on = dest; route = dest.path.slice(1); }
+  }
+  const dx = lead.x - ox, m = Math.hypot(dx, lead.y - oy), going = m > .01; lead.moving = going;
+  if (going) { if (Math.abs(dx) > .15 * m) lead.dir = dx > 0 ? 1 : -1; lead.ph += Math.min(m, 400 * dt) * .085; trail.unshift([lead.x, lead.y, lead.dir]); if (trail.length > 1500) trail.pop(); }
+  follow(going);
+  if (going) rolling = false; if (rolling && nipT > 0) crewPos.forEach((p, i) => Object.assign(p, { x: 716 + i * 56, y: 802 + (i % 2) * 14, moving: false }));
   findNear();
-  // walking up into a door goes in too
-  if (!held('up')) { push = 0; pushed = false; } else if (near && (near.house || near.id === 'cave' || near.id === 'shop') && !pushed && Math.abs(lead.x - near.at[0]) < 34 && blocked(lead.x, lead.y - 4)) { push += dt; if (push > .16) { pushed = true; enter(); } }
 }
 function follow(going) {
   let k = 0, dist = 0; crewPos[0] = { ...lead };
   for (let i = 1; i < CREW.length; i++) { const want = i * 56; while (k < trail.length - 1 && dist < want) { dist += Math.hypot(trail[k + 1][0] - trail[k][0], trail[k + 1][1] - trail[k][1]); k++; } const t = trail[k]; crewPos[i] = { x: t[0], y: t[1], dir: t[2], moving: lead.moving && going }; }
 }
 function findNear() {
-  near = PLACES.find(p => Math.hypot(p.at[0] - lead.x, (p.at[1] - lead.y) * 1.3) < 50) || null;
+  near = on && dest === on && !route.length ? on : null;
 }
 function drawCat(c, i, p, hop = 0) {
   const s = .74, walk = p.moving, ph = lead.ph + i * .9; ell(c, p.x, p.y + 1, 24, 5, 'rgba(74,32,39,.18)', 0);
@@ -194,9 +221,31 @@ function button(c, x, y, act, label, al = 'center') {
   c.font = '700 23px Fredoka, sans-serif'; const k = labelFor(act), a = c.measureText(k).width, b = c.measureText(label).width, w = a + b + 72, l = al === 'center' ? x - w / 2 : x;
   rr(c, l, y, w, 46, 23, '#fffaf0', 4.8); ell(c, l + 25, y + 23, 11, 11, colorFor(act), 3.6); txt(c, k, l + 44, y + 24, 23, '#a8455a', 'left', 700); txt(c, label, l + 54 + a, y + 24, 23, INK, 'left', 700); return w;
 }
+// the picked path lights up, with little arrows running along it to the place
+const marks = {};
+function glowPath(c, p) {
+  const pts = [p.mouth, ...p.path.slice(1)], line = marks[p.id] || (marks[p.id] = { path: smooth(pts), dots: along(pts, 6) });
+  c.lineCap = c.lineJoin = 'round'; c.globalAlpha = .35 + .15 * Math.sin(now * 5); c.strokeStyle = '#ffd84a'; c.lineWidth = 78; c.stroke(line.path); c.globalAlpha = 1;
+  c.lineWidth = 52; c.strokeStyle = INK; c.stroke(line.path); c.lineWidth = 45; c.strokeStyle = '#ffe27a'; c.stroke(line.path);
+  for (let k = 5 + (now * 9 % 8 | 0); k < line.dots.length - 2; k += 8) { const [x, y, a] = line.dots[k]; c.save(); c.translate(x, y); c.rotate(a); poly(c, [[-9, -12], [10, 0], [-9, 12], [-3, 0]], C.coral, 3.6); c.restore(); }
+}
+// evenly spaced [x, y, angle] along the same curve that smooth() draws
+function along(pts, gap) {
+  const raw = [pts[0]]; let a = pts[0]; if (pts.length === 2) for (let t = 1; t <= 40; t++) raw.push([a[0] + (pts[1][0] - a[0]) * t / 40, a[1] + (pts[1][1] - a[1]) * t / 40]);
+  for (let i = 1; i < pts.length - 1; i++) { const q = pts[i], m = i === pts.length - 2 ? pts[i + 1] : [(q[0] + pts[i + 1][0]) / 2, (q[1] + pts[i + 1][1]) / 2]; for (let t = .025; t < 1.001; t += .025) raw.push([0, 1].map(k => (1 - t) ** 2 * a[k] + 2 * t * (1 - t) * q[k] + t * t * m[k])); a = m; }
+  const out = []; let need = 0; for (let i = 1; i < raw.length; i++) { const [x, y] = raw[i - 1], dx = raw[i][0] - x, dy = raw[i][1] - y, d = Math.hypot(dx, dy); while (need <= d) { out.push([x + dx * need / d, y + dy * need / d, Math.atan2(dy, dx)]); need += gap; } need -= d; } return out;
+}
+// what the button under the picked place says
+function pickLabel(p) {
+  const st = p.house ? stateOf(p) : 'open', at = p.house && save.at[p.id];
+  if (near !== p) return st === 'locked' ? 'Go look (locked)' : 'Go!';
+  return !p.house ? p.act : st === 'locked' ? 'Locked!' : st === 'soon' ? 'Coming soon' : at && at.fi > 0 ? `Back to floor ${at.fi + 1}` : st === 'beaten' ? 'Sneak in again' : 'Sneak in';
+}
+const pillX = p => Math.max(170, Math.min(W - 170, p.at[0]));
 function drawWorld(c) {
   if (!ground) ground = layer(W, H, paintGround);
   c.drawImage(ground, 0, 0, W, H);
+  if (mode === 'walk' && !U) glowPath(c, pick);
   // fish under the pond surface
   for (let i = 0; i < 4; i++) { const a = now * (.35 + i * .06) + i * 1.7; fishy(c, 440 + Math.cos(a) * (50 + i * 11), 796 + Math.sin(a) * (14 + i * 4), .42, ['#f7a04e', '#fff', '#f77f66', '#fbd97c'][i], Math.sin(a) > 0 ? -1 : 1); }
   const L = [];
@@ -222,12 +271,15 @@ function drawWorld(c) {
   const RY = { family: 494, grandma: 164, farm: 60, beach: 88, fancy: 164, tower: 14 }; PLOTS.forEach(h => ribbon(c, h, h.x, RY[h.id]));
   ribbon(c, SPOTS[0], 1428, 508); ribbon(c, SPOTS[1], 452, 430); ribbon(c, SPOTS[2], 1148, 430); ribbon(c, SPOTS[3], 440, 828); ribbon(c, SPOTS[4], 800, 828); ribbon(c, SPOTS[5], 1166, 828);
 }
+const TOP = { family: 494, grandma: 164, farm: 104, beach: 132, fancy: 164, tower: 58, cave: 508, shop: 430, stage: 430, pond: 740, nip: 740, boxes: 660 };   // where the bouncing arrow points
+const moveName = () => ({ stick: 'Stick', keys: 'Arrows' }[currentDevice()] || 'Stick / Arrows');
 function hud(c) {
   rr(c, 18, 16, 150, 54, 27, '#fffaf0', 4.8); fishy(c, 56, 43, .82); txt(c, String(save.treats), 118, 45, 30, INK, 'center', 700);
   rr(c, 1452, 16, 130, 54, 27, '#fffaf0', 4.8); star(c, 1484, 43, 14, C.butter, 4); txt(c, `${save.beaten.length} of ${HOUSES.length}`, 1536, 45, 25, INK, 'center', 700);
   if (mode === 'walk') {
-    if (U) return bar(c); if (near && nipT <= 0) { const st = near.house ? stateOf(near) : 'open', at = near.house && save.at[near.id], y = near.at[1] + 12; button(c, Math.max(170, Math.min(W - 170, near.at[0])), y, 'main', !near.house ? near.act : st === 'locked' ? 'Locked!' : st === 'soon' ? 'Coming soon' : at && at.fi > 0 ? `Back to floor ${at.fi + 1}` : st === 'beaten' ? 'Sneak in again' : 'Sneak in'); }
-    else if (hello > 0) { c.globalAlpha = Math.min(1, hello); rr(c, 560, 380, 480, 96, 34, '#fffaf0', 5); txt(c, 'Where to, Sneaky Cats?', 800, 412, 33, INK, 'center', 700); txt(c, 'Walk with the arrows or stick, or tap a place', 800, 449, 21, '#8a4a5a', 'center', 600); c.globalAlpha = 1; }
+    if (U) return bar(c);
+    if (nipT <= 0) { button(c, pillX(pick), pick.at[1] + 12, 'main', pickLabel(pick)); if (near !== pick) { const y = TOP[pick.id] - 8 + Math.sin(now * 6) * 7; poly(c, [[pick.x - 24, y - 34], [pick.x + 24, y - 34], [pick.x, y]], C.coral, 5); } }
+    if (hello > 0) { c.globalAlpha = Math.min(1, hello); rr(c, 540, 668, 520, 96, 34, '#fffaf0', 5); txt(c, 'Where to, Sneaky Cats?', 800, 700, 33, INK, 'center', 700); txt(c, `${moveName()}: pick a path. ${labelFor('main')}: go!`, 800, 737, 21, '#8a4a5a', 'center', 600); c.globalAlpha = 1; }
   }
   if (mode === 'stage' || mode === 'boxes') { const t = mode === 'stage' ? 'Every button is a different cat. Sing!' : 'Press buttons to pop out!'; rr(c, 520, 664, 510, 98, 26, '#fffaf0', 5); txt(c, t, 775, 696, 27, INK, 'center', 700); txt(c, `${currentDevice() === 'stick' ? 'Four bottom buttons' : currentDevice() === 'keys' ? 'A  S  D  F' : 'Bottom buttons or A S D F'}, or tap. Down to leave.`, 775, 734, 20, '#8a4a5a', 'center', 600); }
   bar(c);
@@ -235,8 +287,8 @@ function hud(c) {
 
 // always there along the bottom: what every button does here
 function bar(c) {
-  if (mode !== 'walk') return; const dev = currentDevice(), move = dev === 'stick' ? 'Stick' : dev === 'keys' ? 'Arrows' : 'Stick / Arrows';
-  const it = [[null, move, 'walk'], [colorFor('main'), labelFor('main'), 'go in'], [colorFor('zoom'), 'Hold ' + labelFor('zoom'), 'zoom'], [colorFor('meow'), labelFor('meow'), 'meow'], ['#fff', labelFor('start'), 'pause']];
+  if (mode !== 'walk') return; 
+  const it = [[null, moveName(), 'pick a path'], [colorFor('main'), labelFor('main'), near ? 'go in' : 'go'], [colorFor('zoom'), 'Hold ' + labelFor('zoom'), 'zoom'], [colorFor('meow'), labelFor('meow'), 'meow'], ['#fff', labelFor('start'), 'pause']];
   c.font = '700 21px Fredoka, sans-serif'; const ws = it.map(([k, a, b]) => (k ? 26 : 0) + c.measureText(a + ' ' + b).width + 30), w = ws.reduce((a, b) => a + b, 0) + 16; let x = 800 - w / 2; rr(c, x, 865, w, 33, 16, 'rgba(255,250,240,.94)', 4); x += 22;
   it.forEach(([k, a, b], i) => { let q = x; if (k) { ell(c, q + 8, 882, 9, 9, k, 3); q += 26; } txt(c, a, q, 883, 21, INK, 'left', 700); txt(c, b, q + c.measureText(a + ' ').width, 883, 21, '#7a6670', 'left', 600); x += ws[i]; });
 }
@@ -305,7 +357,7 @@ function puff(kind, x, y, col) { puffs.push({ kind, x, y, t: 1.3, vx: (Math.rand
 function voice(i) {   // with fewer than four cats, they take turns
   const k = i % CREW.length; if (mode === 'stage') { sing[k] = .5; sfx.key([0, 2, 4, 7][i]); puff('note', stageX(k), 530, ['#ec5a68', '#5b7fd6', '#2f8f60', '#8a5fc0'][i]); if (++tune === 12) { host.toast('The whole neighborhood is clapping!'); sfx.win(); for (let k = 0; k < 8; k++) puff('star', 1050 + k * 28, 560); } } else { pop[k] = 1; sfx.boing(); if (Math.random() < .4) sfx.meow(); } }
 function enter() {
-  const p = near; if (!p) { sfx.meow(); return; } route = [];
+  const p = near; if (!p) { sfx.meow(); return; }
   if (p.house) {
     const st = stateOf(p);
     if (st === 'locked') { sfx.nope(); host.toast(`Locked! Beat ${HOUSES[p.i - 1].short} first.`, 2.6); } else if (st === 'soon') { sfx.nope(); host.toast(`${HOUSES[p.i].name} is still being built. Come back soon!`, 2.6); } else { sfx.climb(); host.enter(p.i); }
@@ -317,12 +369,14 @@ function enter() {
 }
 // five meows at a locked door lets you peek inside early (for play-testing)
 function knock() { if (!near || !near.house || stateOf(near) !== 'locked' || !HOUSES[near.i].floors) return; if (++knocks >= 5) { peek[near.i] = true; knocks = 0; sfx.gate(); for (let k = 0; k < 8; k++) puff('star', near.x, near.y - 50); host.toast('Somebody heard you! The cat door is open.', 3); } }
-const leave = () => { mode = 'walk'; pushed = true; sfx.move(); };
+const leave = () => { mode = 'walk'; stick = null; push = 0; sfx.move(); };
+// the main button: go to the picked place, or go in if you are already there
+const act = () => { if (near === pick) enter(); else if (dest !== pick) { sfx.choose(); go(pick); } };
 // returns true when the map used the button; false lets game.js pause
 export function mapPress(a) {
   hello = Math.min(hello, 1);
   if (a === 'start' && mode !== 'cave') return false;
-  if (mode === 'walk') { if (a === 'coin') return false; if (U) return true; if (a === 'main' || a === 'second') enter(); if (a === 'meow') { sfx.meow(); meowT = .5; puff('note', lead.x + lead.dir * 24, lead.y - 70, '#ec5a68'); knock(); } return true; }
+  if (mode === 'walk') { if (a === 'coin') return false; if (U) return true; if (WAY[a]) stickPress(a); if (a === 'main') act(); if (a === 'second' && on) { back(); sfx.move(); } if (a === 'meow') { sfx.meow(); meowT = .5; puff('note', lead.x + lead.dir * 24, lead.y - 70, '#ec5a68'); knock(); } return true; }
   if (mode === 'cave') { if (['main', 'second', 'coin', 'start'].includes(a)) leave(); return true; }
   if (mode === 'shop') { const m = { left: -1, right: 1, up: -3, down: 3 }[a]; if (m) { sel = (sel + m + 6) % 6; shopMsg = ''; sfx.move(); } else if (a === 'main') buy(); else if (['second', 'coin'].includes(a)) leave(); return true; }
   if (mode === 'pond') { if (a === 'coin' || (F.over && a === 'second')) { if (!F.over) bank(); leave(); } else if (a === 'main') F.over ? startPond() : swat(); return true; }
@@ -333,9 +387,9 @@ export function mapPress(a) {
 export function mapPoint(x, y) {
   hello = Math.min(hello, 1); if (U) return;
   if (mode === 'walk') {
-    if (near && Math.abs(x - Math.max(170, Math.min(W - 170, near.at[0]))) < 170 && y > near.at[1] + 6 && y < near.at[1] + 64) return enter();
+    if (Math.abs(x - pillX(pick)) < 170 && y > pick.at[1] + 6 && y < pick.at[1] + 64) return act();
     const hit = PLACES.find(p => p.house || p.id === 'cave' ? Math.abs(x - p.x) < 135 && y < p.y + 40 && y > p.y - 250 : Math.abs(x - p.x) < 125 && y < p.y + 76 && y > p.y - (p.id === 'shop' || p.id === 'stage' ? 200 : p.id === 'boxes' ? 180 : 60));
-    if (hit) hit === near ? enter() : walkTo(hit); else route = [[x, Math.max(306, Math.min(832, y))]]; return;
+    if (hit) { if (hit !== pick) { back(); pick = hit; } act(); } return;
   }
   if (mode === 'cave') return leave();
   if (mode === 'shop') { const i = GOODS.findIndex((g, i) => { const [a, d] = slot(i); return Math.abs(x - a) < 108 && y > d - 84 && y < d + 110; }); if (i >= 0) { sel = i; buy(); } else if ((x > 930 && y > 680) || x < PX || x > PX + PW || y < PY) mapPress('second'); return; }
@@ -346,7 +400,7 @@ export function mapPoint(x, y) {
 /* ---------- loop: called by game.js ---------- */
 export function stepMap(dt) {
   now += dt;
-  if (mode === 'walk' && U) { const b = U.t; U.t += dt; if (b < .9 && U.t >= .9) sfx.squeak(); if (b < 2 && U.t >= 2) { const p = PLOTS.find(q => q.i === U.i); sfx.gate(); for (let k = 0; k < 10; k++) puff(k % 2 ? 'star' : 'heart', p.x + (k - 5) * 14, p.y - 40); host.toast(`${HOUSES[U.i].name} is open!`, 3.4); } if (U.t > 2.8) U = null; }
+  if (mode === 'walk' && U) { const b = U.t; U.t += dt; if (b < .9 && U.t >= .9) sfx.squeak(); if (b < 2 && U.t >= 2) { const p = PLOTS.find(q => q.i === U.i); sfx.gate(); for (let k = 0; k < 10; k++) puff(k % 2 ? 'star' : 'heart', p.x + (k - 5) * 14, p.y - 40); host.toast(`${HOUSES[U.i].name} is open!`, 3.4); } if (U.t > 2.8) { pick = PLOTS.find(q => q.i === U.i); U = null; back(); } }   // then light up the way to the new house
   else if (mode === 'walk') { step(dt); hello -= dt; if (nipT > 0) { nipT -= dt; if (Math.random() < dt * 9) { const p = crewPos[Math.random() * CREW.length | 0]; puff(Math.random() < .5 ? 'heart' : 'star', p.x, p.y - 50); } } } else if (mode === 'pond') stepPond(dt);
   meowT = Math.max(0, meowT - dt); for (let i = 0; i < 4; i++) { sing[i] = Math.max(0, sing[i] - dt); pop[i] = Math.max(0, pop[i] - dt); }
   puffs = puffs.filter(p => (p.t -= dt, p.y -= 60 * dt, p.x += p.vx * dt, p.t > 0)); ripples = ripples.filter(r => (r.t -= dt * 1.6) > 0);
@@ -356,4 +410,4 @@ export function drawMap(c, w, dpr) {
   if (mode === 'cave') { host.drawCave(c); return; }
   scale = w / W * dpr; c.save(); c.scale(w / W, w / W); drawWorld(c); hud(c); if (mode === 'shop') drawShop(c); if (mode === 'pond') drawPond(c); c.restore();
 }
-export const mapInfo = () => ({ mode, near: near && near.id, lead, route, crewPos, F, unlock: U, walkTo: id => walkTo(PLACES.find(p => p.id === id)), places: PLACES.map(p => p.id) });
+export const mapInfo = () => ({ mode, near: near && near.id, pick: pick.id, lead, route, crewPos, F, unlock: U, walkTo: id => go(PLACES.find(p => p.id === id)), places: PLACES.map(p => p.id) });
